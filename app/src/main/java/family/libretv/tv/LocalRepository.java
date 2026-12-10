@@ -175,7 +175,10 @@ final class LocalRepository {
         try {
             for(JSONObject source:enabled) pending.put(ready.submit(()->{
                 JSONArray found=new JSONArray();
+                long started=System.nanoTime();
                 JSONObject first=new JSONObject(fetch(api(source.getString("url"),"wd",wd)+"&pg=1"));
+                // Time to first byte of this source stands in for how fast it answers.
+                long latency=TimeUnit.NANOSECONDS.toMillis(System.nanoTime()-started);
                 appendResults(found,first,source,wd);
                 int pages=Math.max(1,Math.min(5,first.optInt("pagecount",1)));
                 for(int p=2;p<=pages;p++) {
@@ -183,6 +186,10 @@ final class LocalRepository {
                     try { appendResults(found,new JSONObject(fetch(api(source.getString("url"),"wd",wd)+"&pg="+p)),source,wd); }
                     catch(InterruptedIOException e) { throw e; }
                     catch(Exception ignored) {}
+                }
+                for(int i=0;i<found.length();i++) {
+                    JSONObject item=found.getJSONObject(i);
+                    item.put("latency",latency).put("score",score(item));
                 }
                 return found;
             }),source);
@@ -221,10 +228,63 @@ final class LocalRepository {
             String normalized=normalize(name);boolean relevant=normalized.contains(normalize(wd));
             if(!relevant && wd.trim().contains(" ")){relevant=true;for(String token:wd.trim().split("\\s+"))if(!normalized.contains(normalize(token)))relevant=false;}
             if(!relevant)continue;
+            String remarks=vod.optString("vod_remarks");
             JSONObject item=new JSONObject().put("sourceKey",source.getString("key")).put("sourceName",source.getString("name")).put("sourceUrl",source.getString("url"))
-                .put("vodId",vod.optString("vod_id")).put("name",name).put("pic",vod.optString("vod_pic")).put("remarks",vod.optString("vod_remarks")).put("typeName",type);
+                .put("vodId",vod.optString("vod_id")).put("name",name).put("pic",vod.optString("vod_pic")).put("remarks",remarks).put("typeName",type)
+                .put("year",vod.optString("vod_year"))
+                .put("quality",qualityScore(remarks,vod.optString("vod_play_note"),vod.optString("vod_tag"),name));
             out.put(item);
         }
+    }
+    private static final java.util.regex.Pattern SHARP=java.util.regex.Pattern.compile("4k|2160|(?<![a-z])uhd(?![a-z])|超高清");
+    private static final java.util.regex.Pattern FULL_HD=java.util.regex.Pattern.compile("蓝光|原盘|(?<![a-z])(bd|remux|bluray)(?![a-z])|1080|超清");
+    private static final java.util.regex.Pattern HIGH=java.util.regex.Pattern.compile("(?<![a-z])hd(?![a-z])|高清|720");
+    private static final java.util.regex.Pattern STANDARD=java.util.regex.Pattern.compile("(?<![a-z])(dvd|sd|vcd)(?![a-z])|标清");
+    private static final java.util.regex.Pattern ROUGH=java.util.regex.Pattern.compile("(?<![a-z])(ts|tc|cam)(?![a-z])|枪版|预告|低清");
+    /** Picture quality a source advertises for a title, 0–100; unlabelled titles sit in the middle. */
+    static int qualityScore(String remarks,String note,String tag,String name){
+        String text=(remarks+" "+note+" "+tag+" "+name).toLowerCase(Locale.ROOT);
+        // Cam rips and trailers lose to any real release, whatever else the labels say.
+        if(ROUGH.matcher(text).find())return 30;
+        if(STANDARD.matcher(text).find())return 40;
+        if(SHARP.matcher(text).find())return 100;
+        if(FULL_HD.matcher(text).find())return 88;
+        if(HIGH.matcher(text).find())return 75;
+        return 55;
+    }
+    /** How fast a source answered, 0–100; 4 s or slower counts as zero. */
+    static int speedScore(long latencyMs){
+        if(latencyMs<=0)return 50;
+        return (int)Math.max(0,Math.min(100,100-latencyMs/40));
+    }
+    /** Picture quality leads; connection speed can still overturn a one-tier quality gap. */
+    private static final float QUALITY_WEIGHT=0.7f,SPEED_WEIGHT=0.3f;
+    /** Ranking weight of a result: picture quality first, connection speed second. */
+    static int score(JSONObject item){
+        return Math.round(item.optInt("quality",55)*QUALITY_WEIGHT+speedScore(item.optLong("latency",0))*SPEED_WEIGHT);
+    }
+    /** Index an entry with this score belongs at: after every entry that ranks at least as high. */
+    static int positionFor(JSONArray list,int score) throws JSONException {
+        for(int i=0;i<list.length();i++){
+            JSONObject other=list.optJSONObject(i);
+            if(other!=null && other.optInt("score")<score)return i;
+        }
+        return list.length();
+    }
+    /**
+     * Returns a copy of the list with the item placed at {@link #positionFor}, so equal results
+     * keep the order they arrived in.
+     */
+    static JSONArray insertSorted(JSONArray list,JSONObject item) throws JSONException {
+        int index=positionFor(list,item.optInt("score"));
+        JSONArray next=new JSONArray();
+        for(int i=0;i<list.length();i++){
+            if(i==index)next.put(item);
+            JSONObject other=list.optJSONObject(i);
+            if(other!=null)next.put(other);
+        }
+        if(index>=list.length())next.put(item);
+        return next;
     }
     /**
      * Every playback line of a title, each episode keeping its label and address.

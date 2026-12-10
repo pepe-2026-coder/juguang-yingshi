@@ -44,7 +44,7 @@ public final class MainActivity extends com.pico.spatial.ui.platform.stub.Spatia
     private int resultColumns, resultIndex, resultFocusTicket, episodeIndex, episodeLine;
     private boolean detailFromHistory;
     private Button resumeButton;
-    private String query = "", title = "";
+    private String query = "", title = "", focusedKey = "";
 
     @Override public void onCreate(Bundle state) {
         super.onCreate(state);
@@ -233,11 +233,15 @@ public final class MainActivity extends com.pico.spatial.ui.platform.stub.Spatia
             @Override public void onBindViewHolder(PosterHolder holder, int position) {
                 JSONObject item = results.optJSONObject(position); PosterCard card = holder.card;
                 card.title.setText(item.optString("name")); card.source.setText(item.optString("sourceName"));
-                String extra = item.optString("year"); String remarks = item.optString("remarks");
-                card.metadata.setText(extra.isEmpty() ? remarks : remarks.isEmpty() ? extra : extra + "  ·  " + remarks);
-                card.setContentDescription(item.optString("name") + "，" + item.optString("sourceName") + "，" + remarks);
+                String remarks = item.optString("remarks"); String speed = speedText(item.optLong("latency", 0));
+                card.metadata.setText(metadata(item.optString("year"), remarks, speed));
+                card.setContentDescription(item.optString("name") + "，" + item.optString("sourceName") + "，" + remarks
+                        + (speed.isEmpty() ? "" : "，" + speed));
                 posters.load(card.image, item.optString("pic"));
-                card.onFocused = () -> { int current = holder.getBindingAdapterPosition(); if (current != RecyclerView.NO_POSITION) resultIndex = current; };
+                card.onFocused = () -> {
+                    int current = holder.getBindingAdapterPosition();
+                    if (current != RecyclerView.NO_POSITION) { resultIndex = current; focusedKey = resultKey(item); }
+                };
                 card.setOnClickListener(v -> {
                     int current = holder.getBindingAdapterPosition();
                     if (!busy && current != RecyclerView.NO_POSITION) loadDetail(results.optJSONObject(current), current);
@@ -271,7 +275,30 @@ public final class MainActivity extends com.pico.spatial.ui.platform.stub.Spatia
             }
         });
         content.addView(resultsView, new LinearLayout.LayoutParams(-1, 0, 1));
-        if (results.length() > 0) focusResult(Math.min(resultIndex, results.length() - 1), 0); else search.requestFocus();
+        if (results.length() > 0) {
+            // Results are ranked, so the card that had focus may have moved while they arrived.
+            int restore = indexOf(focusedKey);
+            focusResult(restore < 0 ? Math.min(resultIndex, results.length() - 1) : restore, 0);
+        } else search.requestFocus();
+    }
+    private static String resultKey(JSONObject item) { return item.optString("sourceKey") + ":" + item.optString("vodId"); }
+    private int indexOf(String key) {
+        if (key == null || key.isEmpty()) return -1;
+        for (int i = 0; i < results.length(); i++) {
+            JSONObject item = results.optJSONObject(i);
+            if (item != null && key.equals(resultKey(item))) return i;
+        }
+        return -1;
+    }
+    /** How long the source took to answer, as shown under the poster. */
+    private static String speedText(long latencyMs) {
+        if (latencyMs <= 0) return "";
+        return latencyMs < 1000 ? latencyMs + "ms" : String.format(Locale.getDefault(), "%.1fs", latencyMs / 1000f);
+    }
+    private static String metadata(String... parts) {
+        StringBuilder text = new StringBuilder();
+        for (String part : parts) if (part != null && !part.isEmpty()) { if (text.length() > 0) text.append("  ·  "); text.append(part); }
+        return text.toString();
     }
 
     private int fitPosterHeight(int preferred) {
@@ -327,7 +354,7 @@ public final class MainActivity extends com.pico.spatial.ui.platform.stub.Spatia
     private void updateSearchSummary() {
         if (screen != Screen.SEARCH || searchSummary == null) return;
         searchSummary.setText(query.isEmpty() ? "输入片名开始搜索" :
-                "「" + query + "」 · " + results.length() + " 个结果 · " + searchCompleted + " / " + searchTotal + " 个来源完成 · " + searchFailed + " 个不可用" + (searching ? " · 正在搜索…" : " · 已结束"));
+                "「" + query + "」 · " + results.length() + " 个结果 · " + searchCompleted + " / " + searchTotal + " 个来源完成 · " + searchFailed + " 个不可用" + (searching ? " · 正在搜索…" : " · 已结束") + " · 按画质与响应速度排序");
         if (stopSearchButton != null) stopSearchButton.setEnabled(searching);
     }
     private void performSearch(EditText keywords) {
@@ -339,19 +366,25 @@ public final class MainActivity extends com.pico.spatial.ui.platform.stub.Spatia
             for (int i = 0; i < sources.length(); i++) if (enabledSources.contains(sources.getJSONObject(i).getString("key"))) chosen.put(new JSONObject(sources.getJSONObject(i).toString()));
             if (chosen.length() == 0) { setNotice("请先在「来源」中启用至少一个来源"); return; }
             hideKeyboard(); cancelSearch(); final int token = searchToken;
-            query = keyword; results = new JSONArray(); resultIndex = 0; searchCompleted = 0; searchFailed = 0; searchTotal = chosen.length(); searching = true;
+            query = keyword; results = new JSONArray(); resultIndex = 0; focusedKey = ""; searchCompleted = 0; searchFailed = 0; searchTotal = chosen.length(); searching = true;
             showSearch();
             searchFuture = searches.submit(() -> {
                 try {
                     local.search(keyword, chosen, (added, completed, total, failed) -> main.post(() -> {
                         if (token != searchToken || isDestroyed()) return;
-                        int start = results.length();
-                        for (int i = 0; i < added.length(); i++) results.put(added.optJSONObject(i));
+                        // Each result lands where its ranking puts it, so the best ones stay on top
+                        // while the remaining sources are still answering.
+                        try {
+                            for (int i = 0; i < added.length(); i++) {
+                                JSONObject item = added.optJSONObject(i);
+                                if (item == null) continue;
+                                int index = LocalRepository.positionFor(results, item.optInt("score"));
+                                results = LocalRepository.insertSorted(results, item);
+                                if (screen == Screen.SEARCH) resultsView.getAdapter().notifyItemInserted(index);
+                            }
+                        } catch (Exception e) { if (screen == Screen.SEARCH) error(e); }
                         searchCompleted = completed; searchTotal = total; searchFailed = failed;
-                        if (screen == Screen.SEARCH) {
-                            if (added.length() > 0) resultsView.getAdapter().notifyItemRangeInserted(start, added.length());
-                            updateSearchSummary();
-                        }
+                        if (screen == Screen.SEARCH) updateSearchSummary();
                     }));
                 } catch (Exception e) { main.post(() -> { if (token == searchToken && screen == Screen.SEARCH) error(e); }); }
                 finally { main.post(() -> { if (token == searchToken) { searching = false; updateSearchSummary(); } }); }
