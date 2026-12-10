@@ -33,3 +33,8 @@ research/
 
 # Local social-media drafts and raw screenshots; publish only explicit Release assets.
 /promo/
+.vibelab/
+
+# Vibe Lab 发布物料与本地发布配置，不入库。
+/assets/
+/vibelab.yaml
