@@ -17,10 +17,12 @@ import java.util.concurrent.*;
 import org.json.*;
 
 public final class MainActivity extends com.pico.spatial.ui.platform.stub.SpatialLaunchActivity {
-    private enum Screen { SEARCH, DETAIL, SOURCES, CONFIG }
+    private static final String PLAYER_PACKAGE = "com.picoxr.videoplayer";
+    private enum Screen { SEARCH, DETAIL, SOURCES, CONFIG, HISTORY }
     private Screen screen = Screen.SEARCH;
     private final ExecutorService network = Executors.newSingleThreadExecutor();
     private final ExecutorService searches = Executors.newSingleThreadExecutor();
+    private final ExecutorService historyWrites = Executors.newSingleThreadExecutor();
     private final Handler main = new Handler(Looper.getMainLooper());
     private Future<?> searchFuture;
     private int searchToken, searchCompleted, searchTotal, searchFailed;
@@ -31,20 +33,29 @@ public final class MainActivity extends com.pico.spatial.ui.platform.stub.Spatia
     private LinearLayout root, content;
     private TextView message;
     private LocalRepository local;
+    private PlaybackHistory history;
     private JSONArray sources = new JSONArray(), results = new JSONArray(), episodes = new JSONArray();
+    private JSONArray episodeGroups = new JSONArray();
     private JSONObject selected, detailSource, detailInfo = new JSONObject();
     private final Set<String> enabledSources = new HashSet<>();
     private final PosterLoader posters = new PosterLoader();
     private RecyclerView resultsView;
     private GridLayoutManager resultsLayout;
-    private int resultColumns, resultIndex, resultFocusTicket, episodeIndex;
+    private int resultColumns, resultIndex, resultFocusTicket, episodeIndex, episodeLine;
+    private boolean detailFromHistory;
+    private Button resumeButton;
     private String query = "", title = "";
 
     @Override public void onCreate(Bundle state) {
         super.onCreate(state);
         getWindow().setFlags(WindowManager.LayoutParams.FLAG_FULLSCREEN, WindowManager.LayoutParams.FLAG_FULLSCREEN);
-        try { local = new LocalRepository(this); sources = local.sources(); loadSourceSelection(); showSearch(); }
-        catch (Exception e) { showSearch(); setNotice("来源读取失败：" + e.getMessage()); }
+        try {
+            history = new PlaybackHistory(getApplicationContext().getSharedPreferences(PlaybackHistory.PREFS, 0));
+            // Drop playlist grants left over from an earlier launch before handing out a new one.
+            try { revokeUriPermission(android.net.Uri.parse("content://" + PlaylistProvider.AUTHORITY), Intent.FLAG_GRANT_READ_URI_PERMISSION); }
+            catch (Exception ignored) { }
+            local = new LocalRepository(this); sources = local.sources(); loadSourceSelection(); showSearch();
+        } catch (Exception e) { showSearch(); setNotice("来源读取失败：" + e.getMessage()); }
     }
 
     private int dp(int value) { return Math.round(value * getResources().getDisplayMetrics().density); }
@@ -63,8 +74,9 @@ public final class MainActivity extends com.pico.spatial.ui.platform.stub.Spatia
         LinearLayout navigation = row(); navigation.setGravity(Gravity.CENTER_VERTICAL); root.addView(navigation);
         navigation.addView(PiankeUi.brand(this, 48, 48));
         button(navigation, "搜索", this::showSearch);
+        button(navigation, "历史", this::showHistory);
         button(navigation, "来源", this::showSources);
-        String active = next == Screen.SOURCES || next == Screen.CONFIG ? "来源" : "搜索";
+        String active = next == Screen.SOURCES || next == Screen.CONFIG ? "来源" : next == Screen.HISTORY ? "历史" : "搜索";
         for (int i = 0; i < navigation.getChildCount(); i++) {
             View child = navigation.getChildAt(i);
             if (child instanceof Button) {
@@ -142,6 +154,19 @@ public final class MainActivity extends com.pico.spatial.ui.platform.stub.Spatia
         content = new LinearLayout(this); content.setOrientation(LinearLayout.VERTICAL);
         root.addView(content, new LinearLayout.LayoutParams(-1, 0, 1));
         LinearLayout searchRow = row(); searchRow.setGravity(Gravity.CENTER_VERTICAL); content.addView(searchRow);
+        resumeButton = null;
+        JSONObject recent = history == null ? null : history.latest();
+        if (recent != null) {
+            LinearLayout resumeRow = row(); resumeRow.setGravity(Gravity.CENTER_VERTICAL);
+            resumeButton = button(resumeRow, resumeText(recent), () -> {
+                JSONObject entry = history == null ? null : history.latest();
+                if (entry == null) { setNotice("没有可继续播放的记录"); return; }
+                resumeEntry(entry);
+            });
+            resumeButton.setContentDescription("继续播放 " + recent.optString("title"));
+            resumeButton.setMaxWidth(dp(560));
+            content.addView(resumeRow);
+        }
         EditText keywords = input(searchRow, "搜索电影、剧集…", query, InputType.TYPE_CLASS_TEXT);
         keywords.setId(View.generateViewId()); keywords.setImeOptions(EditorInfo.IME_ACTION_SEARCH);
         keywords.setPadding(dp(18), 0, dp(18), 0);
@@ -161,13 +186,27 @@ public final class MainActivity extends com.pico.spatial.ui.platform.stub.Spatia
             if (event.getAction() != KeyEvent.ACTION_DOWN) return false;
             if (code == KeyEvent.KEYCODE_DPAD_UP || code == KeyEvent.KEYCODE_DPAD_LEFT) { keywords.requestFocus(); return true; }
             if (code == KeyEvent.KEYCODE_DPAD_RIGHT) { if (searching) stopSearchButton.requestFocus(); return true; }
+            if (code == KeyEvent.KEYCODE_DPAD_DOWN) {
+                if (resumeButton != null) resumeButton.requestFocus();
+                else if (results.length() > 0) focusResult(0, 0);
+                return true;
+            }
+            return false;
+        });
+        if (resumeButton != null) resumeButton.setOnKeyListener((v, code, event) -> {
+            if (event.getAction() != KeyEvent.ACTION_DOWN) return false;
+            if (code == KeyEvent.KEYCODE_DPAD_UP) { search.requestFocus(); return true; }
             if (code == KeyEvent.KEYCODE_DPAD_DOWN) { if (results.length() > 0) focusResult(0, 0); return true; }
             return false;
         });
         stopSearchButton.setOnKeyListener((v, code, event) -> {
             if (event.getAction() != KeyEvent.ACTION_DOWN) return false;
             if (code == KeyEvent.KEYCODE_DPAD_LEFT) { search.requestFocus(); return true; }
-            if (code == KeyEvent.KEYCODE_DPAD_DOWN && results.length() > 0) { focusResult(0, 0); return true; }
+            if (code == KeyEvent.KEYCODE_DPAD_DOWN) {
+                if (resumeButton != null) resumeButton.requestFocus();
+                else if (results.length() > 0) focusResult(0, 0);
+                return true;
+            }
             return false;
         });
         keywords.setOnEditorActionListener((v, action, event) -> {
@@ -207,7 +246,11 @@ public final class MainActivity extends com.pico.spatial.ui.platform.stub.Spatia
                     if (event.getAction() != KeyEvent.ACTION_DOWN) return false;
                     int index = holder.getBindingAdapterPosition();
                     if (index == RecyclerView.NO_POSITION) return false;
-                    if (key == KeyEvent.KEYCODE_DPAD_UP) { if (index < resultColumns) search.requestFocus(); else focusResult(index - resultColumns, 0); return true; }
+                    if (key == KeyEvent.KEYCODE_DPAD_UP) {
+                        if (index < resultColumns) { if (resumeButton != null) resumeButton.requestFocus(); else search.requestFocus(); }
+                        else focusResult(index - resultColumns, 0);
+                        return true;
+                    }
                     if (key == KeyEvent.KEYCODE_DPAD_DOWN) { if (index + resultColumns < results.length()) focusResult(index + resultColumns, 0); return true; }
                     if (key == KeyEvent.KEYCODE_DPAD_LEFT) { if (index % resultColumns > 0) focusResult(index - 1, 0); return true; }
                     if (key == KeyEvent.KEYCODE_DPAD_RIGHT) { if (index % resultColumns < resultColumns - 1 && index + 1 < results.length()) focusResult(index + 1, 0); return true; }
@@ -232,13 +275,17 @@ public final class MainActivity extends com.pico.spatial.ui.platform.stub.Spatia
     }
 
     private int fitPosterHeight(int preferred) {
-        if (resultsView == null || resultsView.getHeight() == 0) return preferred;
+        return fitGridPosterHeight(resultsView, preferred);
+    }
+    /** Keeps the poster height inside the visible area of a grid. */
+    private int fitGridPosterHeight(RecyclerView view, int preferred) {
+        if (view == null || view.getHeight() == 0) return preferred;
         android.graphics.Paint paint = new android.graphics.Paint(); int labels = 0;
         for (int size : new int[]{18, 14, 13}) {
             paint.setTextSize(size * getResources().getDisplayMetrics().scaledDensity);
             android.graphics.Paint.FontMetricsInt metrics = paint.getFontMetricsInt(); labels += metrics.bottom - metrics.top;
         }
-        int available = resultsView.getHeight() - resultsView.getPaddingTop() - resultsView.getPaddingBottom() - labels - dp(15 + 12 + 17 + 8);
+        int available = view.getHeight() - view.getPaddingTop() - view.getPaddingBottom() - labels - dp(15 + 12 + 17 + 8);
         return Math.min(preferred, Math.max(dp(48), available));
     }
     private void loadSourceSelection() throws Exception {
@@ -321,19 +368,32 @@ public final class MainActivity extends com.pico.spatial.ui.platform.stub.Spatia
         if (source == null) { setNotice("源配置已失效，请重新搜索"); return; }
         final JSONObject savedSource = source;
         task("正在获取详情和剧集", () -> local.detail(item.optString("vodId"), savedSource), detail -> {
-            selected = item; resultIndex = index; detailSource = savedSource;
-            episodes = detail.optJSONArray("episodes");
-            if (episodes == null || episodes.length() == 0) throw new Exception("此来源没有可播放集数");
+            selected = item; resultIndex = index; detailSource = savedSource; detailFromHistory = false;
+            episodeGroups = detail.optJSONArray("episodeGroups");
+            if (episodeGroups == null) episodeGroups = new JSONArray();
+            episodeLine = Math.max(0, Math.min(detail.optInt("line", 0), episodeGroups.length() - 1));
+            episodes = LocalRepository.lineEpisodes(episodeGroups, episodeLine);
+            if (episodes.length() == 0) throw new Exception("此来源没有可播放集数");
             JSONObject info = detail.optJSONObject("videoInfo");
             detailInfo = info == null ? new JSONObject() : info;
             title = info == null ? item.optString("name") : info.optString("title", item.optString("name"));
             episodeIndex = 0;
+            // A title played before opens on the episode the viewer stopped at.
+            JSONObject record = history == null ? null : history.find(historyId());
+            if (record != null) {
+                int storedLine = record.optInt("line", 0);
+                if (storedLine >= 0 && storedLine < episodeGroups.length()) {
+                    episodeLine = storedLine;
+                    episodes = LocalRepository.lineEpisodes(episodeGroups, episodeLine);
+                }
+                episodeIndex = Math.max(0, Math.min(record.optInt("index", 0), episodes.length() - 1));
+            }
             showDetail();
         });
     }
     private void showDetail() {
         page(Screen.DETAIL, "影片详情");
-        button(content, "‹ 返回搜索结果", this::showSearch);
+        button(content, detailFromHistory ? "‹ 返回播放历史" : "‹ 返回搜索结果", detailFromHistory ? this::showHistory : this::showSearch);
         LinearLayout hero = row(); hero.setPadding(dp(4), dp(16), dp(4), dp(20)); content.addView(hero);
         ImageView cover = new ImageView(this); cover.setScaleType(ImageView.ScaleType.CENTER_CROP);
         hero.addView(cover, new LinearLayout.LayoutParams(dp(146), dp(204)));
@@ -344,21 +404,47 @@ public final class MainActivity extends com.pico.spatial.ui.platform.stub.Spatia
         TextView name = label(title, 29); name.setMaxLines(2); info.addView(name);
         String summary = detailInfo.optString("year") + "  " + detailInfo.optString("area") + "  " + detailInfo.optString("typeName");
         if (!summary.trim().isEmpty()) info.addView(label(summary.trim(), 16));
-        TextView source = label(selected.optString("sourceName") + "   ·   共 " + episodes.length() + " 集", 16);
+        TextView source = label(selected.optString("sourceName") + "   ·   共 " + episodes.length() + " 集"
+                + (episodeGroups.length() > 1 ? "   ·   " + episodeGroups.length() + " 条线路" : ""), 16);
         source.setTextColor(PiankeUi.CYAN); info.addView(source);
         TextView description = label("", 16); description.setMaxLines(3);
         String desc = detailInfo.optString("desc");
         description.setText(desc.isEmpty() ? "选好剧集，开始观看。" : Html.fromHtml(desc));
         description.setTextColor(Color.rgb(175, 190, 207)); info.addView(description);
+        boolean played = history != null && history.find(historyId()) != null;
+        if (played && episodeIndex < episodes.length())
+            button(info, "▶ 继续播放 · " + episodeLabel(episodeIndex), () -> { if (!busy) preparePlayback(episodeIndex); });
+        if (detailFromHistory)
+            button(info, "删除这条播放记录", () -> new android.app.AlertDialog.Builder(this).setMessage("删除这条播放记录？")
+                    .setNegativeButton("取消", null).setPositiveButton("删除", (d, w) -> {
+                        try { history.remove(historyId()); showHistory(); }
+                        catch (Exception e) { error(e); }
+                    }).show());
+        if (episodeGroups.length() > 1) {
+            LinearLayout lines = row(); lines.setGravity(Gravity.CENTER_VERTICAL); lines.addView(label("播放线路", 16));
+            for (int i = 0; i < episodeGroups.length(); i++) {
+                final int line = i;
+                Button pick = button(lines, "线路 " + (i + 1), () -> {
+                    if (episodeLine == line) return;
+                    episodeLine = line; episodeIndex = 0;
+                    episodes = LocalRepository.lineEpisodes(episodeGroups, line);
+                    showDetail();
+                });
+                pick.setBackground(PiankeUi.focus(this, line == episodeLine));
+            }
+            content.addView(lines);
+        }
         content.addView(label("选择剧集", 21));
         int columns = getResources().getConfiguration().screenWidthDp >= 900 ? 8 : 6;
         GridLayout grid = new GridLayout(this); grid.setColumnCount(columns); content.addView(grid);
         ArrayList<Button> buttons = new ArrayList<>();
         for (int i = 0; i < episodes.length(); i++) {
             final int index = i;
-            Button episode = new Button(this); episode.setText("第 " + (i + 1) + " 集"); episode.setTextSize(17);
+            Button episode = new Button(this);
+            episode.setText((played && index == episodeIndex ? "▶ " : "") + episodeLabel(index));
+            episode.setTextSize(17); episode.setMaxLines(1); episode.setEllipsize(android.text.TextUtils.TruncateAt.END);
             episode.setFocusableInTouchMode(true); episode.setAllCaps(false); episode.setTextColor(Color.WHITE);
-            episode.setBackground(PiankeUi.focus(this, i == episodeIndex)); PiankeUi.roundOutline(episode, PiankeUi.RADIUS);
+            episode.setBackground(PiankeUi.focus(this, played && index == episodeIndex)); PiankeUi.roundOutline(episode, PiankeUi.RADIUS);
             int width = (getResources().getConfiguration().screenWidthDp - 80) / columns;
             GridLayout.LayoutParams params = new GridLayout.LayoutParams(); params.width = dp(width - 10); params.height = dp(50);
             params.setMargins(dp(4), dp(5), dp(4), dp(5)); grid.addView(episode, params);
@@ -366,17 +452,183 @@ public final class MainActivity extends com.pico.spatial.ui.platform.stub.Spatia
         }
         if (!buttons.isEmpty()) buttons.get(Math.min(episodeIndex, buttons.size() - 1)).requestFocus();
     }
+    /** Episode name as the source provides it, falling back to the running number. */
+    private String episodeLabel(int index) {
+        JSONObject episode = episodes.optJSONObject(index);
+        String name = episode == null ? "" : episode.optString("name");
+        return name.isEmpty() ? "第 " + (index + 1) + " 集" : name;
+    }
     /** Playback is handed to PICO's own player; nothing is decoded in-process. */
     private void preparePlayback(int index) {
-        String upstream = episodes.optString(index);
+        JSONObject episode = episodes.optJSONObject(index);
+        String upstream = episode == null ? "" : episode.optString("url");
         if (upstream.isEmpty()) { setNotice("这一集没有可播放地址"); return; }
         episodeIndex = index;
+        saveHistory();
+        String id = historyId();
+        launchPlayer(upstream, title + " · " + episodeLabel(index), id, episodes);
+    }
+    /**
+     * Starts the system player on one episode and hands it the whole list through
+     * {@code files_list_uri}, so its playlist holds every episode of the line, not just this one.
+     */
+    private void launchPlayer(String upstream, String name, String historyId, JSONArray list) {
         try {
             Intent launch = new Intent(Intent.ACTION_VIEW);
             launch.setData(android.net.Uri.parse(upstream));
-            launch.setComponent(new android.content.ComponentName("com.picoxr.videoplayer", "com.picoxr.videoplayer.platform.MainActivity"));
+            launch.setComponent(new android.content.ComponentName(PLAYER_PACKAGE, PLAYER_PACKAGE + ".platform.MainActivity"));
+            if (name != null) launch.putExtra("name", name);
+            if (historyId != null && !historyId.isEmpty() && list != null && list.length() > 0) {
+                android.net.Uri uri = PlaylistProvider.uriFor(historyId);
+                PlaylistProvider.publish(historyId, list);
+                grantUriPermission(PLAYER_PACKAGE, uri, Intent.FLAG_GRANT_READ_URI_PERMISSION);
+                launch.putExtra("files_list_uri", uri.toString());
+            }
             startActivity(launch);
         } catch (Exception e) { setNotice("无法调起 PICO 播放器：" + e.getMessage()); }
+    }
+    /** Stores the complete episode list of every line together with the resume point. */
+    private void saveHistory() {
+        if (history == null || detailSource == null || selected == null) return;
+        try {
+            JSONObject info = new JSONObject();
+            for (String field : new String[]{"title", "cover", "year", "area", "typeName", "remarks"}) info.put(field, detailInfo.optString(field));
+            String desc = detailInfo.optString("desc");
+            if (!desc.isEmpty()) info.put("desc", desc.length() > 300 ? desc.substring(0, 300) : desc);
+            final JSONObject entry = new JSONObject()
+                    .put("id", historyId())
+                    .put("title", title)
+                    .put("sourceKey", detailSource.optString("key"))
+                    .put("sourceName", detailSource.optString("name"))
+                    .put("sourceUrl", detailSource.optString("url"))
+                    .put("vodId", selected.optString("vodId"))
+                    .put("pic", detailInfo.optString("cover").isEmpty() ? selected.optString("pic") : detailInfo.optString("cover"))
+                    .put("remarks", selected.optString("remarks"))
+                    .put("info", info)
+                    .put("groups", new JSONArray(episodeGroups.toString()))
+                    .put("line", episodeLine)
+                    .put("index", episodeIndex)
+                    .put("updatedAt", System.currentTimeMillis());
+            // The complete list can be large, so the disk write never blocks the player launch.
+            historyWrites.execute(() -> { try { history.record(entry); } catch (Exception ignored) { } });
+        } catch (Exception e) { /* History is a convenience; it must never block playback. */ }
+    }
+    private String historyId() {
+        return PlaybackHistory.identity(detailSource == null ? "" : detailSource.optString("key"),
+                selected == null ? "" : selected.optString("vodId"));
+    }
+    /** Continues a history entry at the episode that was watched last. */
+    private void resumeEntry(JSONObject entry) {
+        JSONArray groups = entry.optJSONArray("groups");
+        JSONArray eps = groups == null ? new JSONArray() : LocalRepository.lineEpisodes(groups, entry.optInt("line", 0));
+        if (eps.length() == 0) { setNotice("这条记录没有保存剧集列表，请重新搜索该影片"); return; }
+        int index = Math.max(0, Math.min(entry.optInt("index", 0), eps.length() - 1));
+        JSONObject episode = eps.optJSONObject(index);
+        String upstream = episode == null ? "" : episode.optString("url");
+        if (upstream.isEmpty()) { setNotice("这一集没有可播放地址"); return; }
+        String name = episode.optString("name");
+        launchPlayer(upstream, entry.optString("title") + " · " + (name.isEmpty() ? "第 " + (index + 1) + " 集" : name),
+                entry.optString("id"), eps);
+    }
+    private String resumeText(JSONObject entry) {
+        return "继续播放 · " + entry.optString("title") + " 第 " + (entry.optInt("index", 0) + 1) + " 集";
+    }
+
+    private void showHistory() {
+        page(Screen.HISTORY, "播放历史");
+        JSONArray entries = history == null ? new JSONArray() : history.all();
+        if (entries.length() > 0)
+            button(content, "清空播放历史", () -> new android.app.AlertDialog.Builder(this).setMessage("清空全部播放历史？清空后无法继续播放。")
+                    .setNegativeButton("取消", null).setPositiveButton("清空", (d, w) -> {
+                        try { history.clear(); showHistory(); }
+                        catch (Exception e) { error(e); }
+                    }).show());
+        if (entries.length() == 0) {
+            content.addView(label("还没有播放记录。播放影片后会自动保存完整剧集列表，随时可以回来继续。", 18));
+            return;
+        }
+        int width = getResources().getConfiguration().screenWidthDp;
+        int columns = width >= 1000 ? 6 : width >= 800 ? 5 : width >= 600 ? 4 : 3;
+        int posterHeight = dp((int) (((width - 80f) / columns - 22) * 1.5f));
+        RecyclerView view = new RecyclerView(this); view.setFocusable(false); view.setClipToPadding(false);
+        view.setPadding(0, dp(8), 0, dp(10)); view.setItemAnimator(null);
+        GridLayoutManager layout = new GridLayoutManager(this, columns); view.setLayoutManager(layout);
+        view.setAdapter(new RecyclerView.Adapter<PosterHolder>() {
+            @Override public PosterHolder onCreateViewHolder(ViewGroup parent, int type) {
+                PosterCard card = new PosterCard(MainActivity.this, posterHeight);
+                RecyclerView.LayoutParams params = new RecyclerView.LayoutParams(-1, -2);
+                params.setMargins(dp(5), dp(5), dp(5), dp(12)); card.setLayoutParams(params);
+                return new PosterHolder(card);
+            }
+            @Override public void onBindViewHolder(PosterHolder holder, int position) {
+                JSONObject entry = entries.optJSONObject(position); PosterCard card = holder.card;
+                String name = entry.optString("title");
+                card.title.setText(name); card.source.setText(entry.optString("sourceName"));
+                card.metadata.setText(historyMeta(entry));
+                card.setContentDescription(name + "，" + entry.optString("sourceName") + "，" + card.metadata.getText());
+                posters.load(card.image, entry.optString("pic"));
+                card.setOnClickListener(v -> { if (!busy) openHistoryEntry(entry); });
+            }
+            @Override public int getItemCount() { return entries.length(); }
+        });
+        content.addView(view, new LinearLayout.LayoutParams(-1, 0, 1));
+        view.addOnLayoutChangeListener((v, left, top, right, bottom, oldLeft, oldTop, oldRight, oldBottom) -> {
+            if (bottom - top == oldBottom - oldTop) return;
+            int height = fitGridPosterHeight(view, posterHeight);
+            for (int i = 0; i < view.getChildCount(); i++) {
+                View child = view.getChildAt(i);
+                if (child instanceof PosterCard) {
+                    ImageView image = ((PosterCard) child).image;
+                    if (image.getLayoutParams().height != height) { ViewGroup.LayoutParams params = image.getLayoutParams(); params.height = height; image.setLayoutParams(params); }
+                }
+            }
+        });
+        view.post(() -> focusHistoryItem(layout, 0, 0));
+    }
+    /** Moves focus onto a history card, scrolling it into view when needed. */
+    private void focusHistoryItem(GridLayoutManager layout, int index, int attempt) {
+        View item = layout.findViewByPosition(index);
+        if (item != null) { item.requestFocus(); return; }
+        if (attempt >= 8) return;
+        layout.scrollToPosition(index);
+        main.postDelayed(() -> focusHistoryItem(layout, index, attempt + 1), 40);
+    }
+    /** Progress line of a history entry: episode reached, total episodes and the last play time. */
+    private String historyMeta(JSONObject entry) {
+        JSONArray groups = entry.optJSONArray("groups");
+        int count = groups == null ? 0 : LocalRepository.lineEpisodes(groups, entry.optInt("line", 0)).length();
+        String progress = "第 " + (entry.optInt("index", 0) + 1) + " 集" + (count > 0 ? " / 共 " + count + " 集" : "");
+        long updated = entry.optLong("updatedAt", 0);
+        if (updated <= 0) return progress;
+        return progress + " · " + new java.text.SimpleDateFormat("MM-dd HH:mm", Locale.getDefault()).format(new Date(updated));
+    }
+    /** Opens a stored title again; the complete episode list comes from the history, not the network. */
+    private void openHistoryEntry(JSONObject entry) {
+        try {
+            JSONArray groups = entry.optJSONArray("groups");
+            if (groups == null || groups.length() == 0) { setNotice("这条记录没有保存剧集列表，请重新搜索该影片"); return; }
+            JSONObject source = null;
+            for (int i = 0; i < sources.length(); i++) {
+                JSONObject candidate = sources.optJSONObject(i);
+                if (candidate != null && candidate.optString("key").equals(entry.optString("sourceKey"))) { source = candidate; break; }
+            }
+            if (source == null)
+                source = new JSONObject().put("key", entry.optString("sourceKey")).put("name", entry.optString("sourceName"))
+                        .put("url", entry.optString("sourceUrl")).put("enabled", true);
+            detailSource = source;
+            selected = new JSONObject().put("sourceKey", entry.optString("sourceKey")).put("sourceName", entry.optString("sourceName"))
+                    .put("vodId", entry.optString("vodId")).put("name", entry.optString("title"))
+                    .put("pic", entry.optString("pic")).put("remarks", entry.optString("remarks"));
+            JSONObject info = entry.optJSONObject("info");
+            detailInfo = info == null ? new JSONObject() : info;
+            title = entry.optString("title", detailInfo.optString("title"));
+            episodeGroups = groups;
+            episodeLine = Math.max(0, Math.min(entry.optInt("line", 0), groups.length() - 1));
+            episodes = LocalRepository.lineEpisodes(episodeGroups, episodeLine);
+            episodeIndex = Math.max(0, Math.min(entry.optInt("index", 0), episodes.length() - 1));
+            detailFromHistory = true;
+            showDetail();
+        } catch (Exception e) { error(e); }
     }
 
     private void showSources() {
@@ -434,10 +686,21 @@ public final class MainActivity extends com.pico.spatial.ui.platform.stub.Spatia
     @SuppressWarnings("deprecation") @Override public void onBackPressed() {
         if (busy) { generation++; busy = false; setNotice("已取消等待，可重试"); return; }
         switch (screen) {
-            case DETAIL: case SOURCES: case CONFIG: showSearch(); break;
+            case DETAIL: if (detailFromHistory) showHistory(); else showSearch(); break;
+            case SOURCES: case CONFIG: case HISTORY: showSearch(); break;
             case SEARCH: if (searching) { cancelSearch(); updateSearchSummary(); } else super.onBackPressed(); break;
             default: super.onBackPressed();
         }
     }
-    @Override protected void onDestroy() { cancelSearch(); searches.shutdownNow(); generation++; network.shutdownNow(); posters.close(); main.removeCallbacksAndMessages(null); super.onDestroy(); }
+    @Override protected void onResume() { super.onResume(); refreshResume(); }
+    /** Keeps the quick resume action in step with the newest history entry. */
+    private void refreshResume() {
+        if (screen != Screen.SEARCH || resumeButton == null || history == null) return;
+        JSONObject entry = history.latest();
+        if (entry == null) { resumeButton.setVisibility(View.GONE); return; }
+        resumeButton.setVisibility(View.VISIBLE);
+        resumeButton.setText(resumeText(entry));
+        resumeButton.setContentDescription("继续播放 " + entry.optString("title"));
+    }
+    @Override protected void onDestroy() { cancelSearch(); searches.shutdownNow(); historyWrites.shutdown(); generation++; network.shutdownNow(); posters.close(); main.removeCallbacksAndMessages(null); super.onDestroy(); }
 }

@@ -19,5 +19,8 @@
             <meta-data android:name="pico.spatial.windowcontainer.worldscaletype" android:value="1" />
             <meta-data android:name="pico.spatial.windowcontainer.materialbackground" android:value="1" />
         </activity>
+        <!-- Serves the complete episode list of the title being played to PICO's system player. -->
+        <provider android:name=".PlaylistProvider" android:authorities="family.libretv.standalone.playlist"
+            android:exported="false" android:grantUriPermissions="true" />
     </application>
 </manifest>

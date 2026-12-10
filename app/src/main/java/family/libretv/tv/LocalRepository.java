@@ -226,33 +226,58 @@ final class LocalRepository {
             out.put(item);
         }
     }
-    static JSONArray episodes(String play) {
-        List<JSONArray> groups=new ArrayList<>();
+    /**
+     * Every playback line of a title, each episode keeping its label and address.
+     * No line is dropped, so the whole list can be imported and browsed.
+     */
+    static JSONArray episodeGroups(String play) throws JSONException {
+        JSONArray groups=new JSONArray();
+        if(play==null||play.isEmpty())return groups;
         for(String group:play.split("\\$\\$\\$")){
-            JSONArray eps=new JSONArray();for(String ep:group.split("#")){
-                int split=ep.indexOf('$');if(split<0)continue;String url=ep.substring(split+1).trim();
-                try{validate(url);eps.put(url);}catch(IOException ignored){}
-            }if(eps.length()>0)groups.add(eps);
+            JSONArray eps=new JSONArray();
+            for(String ep:group.split("#")){
+                int split=ep.indexOf('$');if(split<0)continue;
+                String name=ep.substring(0,split).trim();String url=ep.substring(split+1).trim();
+                try{validate(url);}catch(IOException ignored){continue;}
+                eps.put(new JSONObject().put("name",name).put("url",url));
+            }
+            if(eps.length()>0)groups.put(eps);
         }
-        for(JSONArray group:groups)for(int i=0;i<group.length();i++)if(group.optString(i).contains(".m3u8"))return group;
-        return groups.isEmpty()?new JSONArray():groups.get(0);
+        return groups;
+    }
+    /** The line that plays straight away: the first one carrying an m3u8 feed, else the first line. */
+    static int preferredLine(JSONArray groups) {
+        for(int g=0;g<groups.length();g++){
+            JSONArray eps=groups.optJSONArray(g);if(eps==null)continue;
+            for(int i=0;i<eps.length();i++)if(eps.optJSONObject(i).optString("url").contains(".m3u8"))return g;
+        }
+        return 0;
+    }
+    /** Episodes of one line, each {name,url}. */
+    static JSONArray lineEpisodes(JSONArray groups,int line) {
+        if(groups==null||line<0||line>=groups.length())return new JSONArray();
+        JSONArray eps=groups.optJSONArray(line);return eps==null?new JSONArray():eps;
     }
     JSONObject detail(String id,JSONObject source)throws Exception{
         if(id==null || !id.matches("[\\w-]+"))throw new IOException("无效影片 ID");
-        JSONObject vod=null;JSONArray eps=new JSONArray();Exception failure=null;
+        JSONObject vod=null;JSONArray groups=new JSONArray();Exception failure=null;
         try{JSONArray list=new JSONObject(fetch(api(source.getString("url"),"ids",id))).optJSONArray("list");
-            if(list!=null && list.length()>0){vod=list.getJSONObject(0);eps=episodes(vod.optString("vod_play_url"));}
+            if(list!=null && list.length()>0){vod=list.getJSONObject(0);groups=episodeGroups(vod.optString("vod_play_url"));}
         }catch(Exception e){failure=e;}
-        if(eps.length()==0 && !source.optString("detail").isEmpty()){
+        if(groups.length()==0 && !source.optString("detail").isEmpty()){
             try{
                 String html=fetch(source.getString("detail").replaceAll("/+$","")+"/index.php/vod/detail/id/"+id+".html");
                 java.util.regex.Matcher m=java.util.regex.Pattern.compile("\\$(https?://[^\\\"'\\s]+?\\.m3u8(?:\\?[^\\\"'\\s<]*)?)").matcher(html);
-                Set<String> seen=new LinkedHashSet<>();while(m.find())if(seen.add(m.group(1)))eps.put(m.group(1));
+                JSONArray eps=new JSONArray();Set<String> seen=new LinkedHashSet<>();
+                while(m.find())if(seen.add(m.group(1)))eps.put(new JSONObject().put("name","").put("url",m.group(1)));
+                if(eps.length()>0)groups=new JSONArray().put(eps);
             }catch(Exception e){failure=e;}
         }
-        if(eps.length()==0)throw new IOException(failure==null?"此来源未提供可播放剧集":failure.getMessage());
+        if(groups.length()==0)throw new IOException(failure==null?"此来源未提供可播放剧集":failure.getMessage());
         JSONObject info=new JSONObject().put("sourceKey",source.getString("key")).put("sourceName",source.getString("name")).put("sourceUrl",source.getString("url"));
         if(vod!=null){String[][] fields={{"title","vod_name"},{"cover","vod_pic"},{"desc","vod_content"},{"year","vod_year"},{"area","vod_area"},{"remarks","vod_remarks"}};for(String[] f:fields)info.put(f[0],vod.optString(f[1]));}
-        return new JSONObject().put("episodes",eps).put("videoInfo",info);
+        int line=preferredLine(groups);
+        return new JSONObject().put("episodeGroups",groups).put("line",line)
+                .put("episodes",lineEpisodes(groups,line)).put("videoInfo",info);
     }
 }
