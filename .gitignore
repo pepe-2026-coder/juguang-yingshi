@@ -35,6 +35,5 @@ research/
 /promo/
 .vibelab/
 
-# Vibe Lab 发布物料与本地发布配置，不入库。
+# Vibe Lab 发布物料，不入库；vibelab.yaml 是发布源，必须随提交入库。
 /assets/
-/vibelab.yaml
