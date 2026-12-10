@@ -1,33 +1,23 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android" xmlns:tools="http://schemas.android.com/tools">
     <uses-permission android:name="android.permission.INTERNET" />
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
-    <uses-permission android:name="android.permission.MODIFY_AUDIO_SETTINGS" />
-    <uses-permission android:name="android.permission.CAMERA" />
-    <uses-feature android:name="android.hardware.camera" android:required="false" />
-    <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
     <uses-feature android:name="android.software.leanback" android:required="false" />
     <uses-feature android:name="android.hardware.touchscreen" android:required="false" />
-    <application android:name=".SourceRefreshApplication" tools:replace="android:allowBackup" android:theme="@style/AppTheme" android:label="片刻"
-        android:icon="@mipmap/ic_launcher" android:roundIcon="@mipmap/ic_launcher_round" android:banner="@drawable/pianke_tv_banner"
+    <application android:name=".SourceRefreshApplication" tools:replace="android:allowBackup" android:theme="@style/AppTheme" android:label="聚光影视"
+        android:icon="@mipmap/ic_launcher" android:roundIcon="@mipmap/ic_launcher_round" android:banner="@drawable/juguang_tv_banner"
         android:usesCleartextTraffic="true" android:allowBackup="false" android:supportsRtl="true">
-        <receiver android:name=".UpdateInstallReceiver" android:exported="false" />
-        <provider android:name="androidx.core.content.FileProvider" android:authorities="${applicationId}.updates" android:exported="false" android:grantUriPermissions="true">
-            <meta-data android:name="android.support.FILE_PROVIDER_PATHS" android:resource="@xml/update_paths" />
-        </provider>
-        <activity android:name=".UpdateActivity" android:exported="false" />
-        <activity android:name=".LegacyUpdateActivity" android:exported="false" />
-        <activity android:name=".SourceScannerActivity" android:exported="false" android:screenOrientation="user" />
-        <activity android:name=".TvHomeActivity" android:exported="false" android:screenOrientation="landscape" />
-        <activity android:name=".LiveBrowseActivity" android:exported="false" android:screenOrientation="landscape" />
-        <activity android:name=".LivePlayerActivity" android:exported="false" android:configChanges="orientation|screenSize" />
-        <activity android:name=".DirectPlayerActivity" android:exported="false" />
-        <activity android:name=".PhoneActivity" android:exported="false" android:screenOrientation="user" android:configChanges="orientation|screenSize" android:windowSoftInputMode="adjustResize" />
-        <activity android:name=".MainActivity" android:exported="true" android:screenOrientation="user">
+        <activity android:name=".MainActivity" android:exported="true" android:screenOrientation="landscape">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.LAUNCHER" />
                 <category android:name="android.intent.category.LEANBACK_LAUNCHER" />
             </intent-filter>
+            <meta-data android:name="pico.spatial.windowcontainer.id" android:value="MainWindow" />
+            <meta-data android:name="pico.spatial.windowcontainer.style" android:value="1" />
+            <meta-data android:name="pico.spatial.windowcontainer.defaultsize" android:value="1280x720" />
+            <meta-data android:name="pico.spatial.windowcontainer.defaultsize.unit" android:value="dp" />
+            <meta-data android:name="pico.spatial.windowcontainer.worldscaletype" android:value="1" />
+            <meta-data android:name="pico.spatial.windowcontainer.materialbackground" android:value="1" />
         </activity>
     </application>
 </manifest>

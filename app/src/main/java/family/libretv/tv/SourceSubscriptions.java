@@ -30,6 +30,19 @@ final class SourceSubscriptions {
         JSONArray incoming=LocalRepository.parseSources(LocalRepository.fetchSubscription(url));
         return merge(url,incoming,true);
     }
+    /** 内置订阅：先登记条目，下载交给 refresh 重试，避免设备连不上订阅站时条目根本不出现。 */
+    boolean ensureDefault(String url) throws Exception {
+        LocalRepository.validate(url);
+        synchronized(LocalRepository.DEFAULTS_LOCK) {
+            JSONArray subscriptions=entries();
+            if (find(subscriptions, url) != null) return false;
+            if (subscriptions.length() >= 10) return false;
+            subscriptions.put(new JSONObject().put("url",url).put("knownKeys",new JSONArray()).put("updated",0).put("error",""));
+            if (!prefs.edit().putString("sourceSubscriptions",subscriptions.toString()).commit())
+                throw new IOException("订阅保存失败");
+            return true;
+        }
+    }
     private JSONObject find(JSONArray entries,String url) {
         for(int i=0;i<entries.length();i++) if(url.equals(entries.optJSONObject(i).optString("url"))) return entries.optJSONObject(i);
         return null;

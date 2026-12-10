@@ -115,7 +115,8 @@ final class LocalRepository {
         if(result.length()==0 && !allowEmpty) throw new IOException("没有可导入的 CMS JSON 源（暂不支持 Spider/JAR）");
         return result;
     }
-    static String key(String url) throws Exception {return AppUpdater.hex(MessageDigest.getInstance("SHA-256").digest(url.getBytes(StandardCharsets.UTF_8))).substring(0,16);}
+    static String key(String url) throws Exception {return hex(MessageDigest.getInstance("SHA-256").digest(url.getBytes(StandardCharsets.UTF_8))).substring(0,16);}
+    private static String hex(byte[] data){StringBuilder out=new StringBuilder(data.length*2);for(byte b:data)out.append(Character.forDigit((b>>4)&0xf,16)).append(Character.forDigit(b&0xf,16));return out.toString();}
     static URI validate(String url) throws IOException {
         try {
             URI u=new URI(url);
@@ -153,18 +154,8 @@ final class LocalRepository {
         try{int code=conn.getResponseCode();if(code<200 || code>=300)throw new IOException("源站 HTTP "+code);return read(conn.getInputStream(),4*1024*1024);}finally{conn.disconnect();}
     }
     static String api(String root,String action,String value) {
-        return root+(root.contains("?")?"&":"?")+"ac=videolist&"+action+"="+NasClient.encode(value);
-    }
-    private static Map<String,String> query(String path) throws Exception {
-        Map<String,String> q=new HashMap<>();String raw=URI.create(path).getRawQuery();if(raw==null)return q;
-        for(String part:raw.split("&")){String[] kv=part.split("=",2);q.put(URLDecoder.decode(kv[0],"UTF-8"),kv.length>1?URLDecoder.decode(kv[1],"UTF-8"):"");}return q;
-    }
-    JSONObject request(String path,JSONObject body,String method) throws Exception {
-        String route=path.split("\\?",2)[0];Map<String,String> q=query(path);
-        if(route.equals("/api/search"))return search(body.getString("wd"),body.optJSONArray("sources"));
-        if(route.equals("/api/detail"))return detail(q.get("id"),new JSONObject(q.get("source")));
-        if(route.equals("/api/favorites") || route.startsWith("/api/favorites/"))return favorites(route,body,method);
-        throw new IOException("独立版不使用此 NAS 接口");
+        try { return root+(root.contains("?")?"&":"?")+"ac=videolist&"+action+"="+URLEncoder.encode(value,"UTF-8"); }
+        catch (UnsupportedEncodingException e) { throw new AssertionError(e); }
     }
     interface SearchListener {
         void onSource(JSONArray items, int completed, int total, int failed);
@@ -263,17 +254,5 @@ final class LocalRepository {
         JSONObject info=new JSONObject().put("sourceKey",source.getString("key")).put("sourceName",source.getString("name")).put("sourceUrl",source.getString("url"));
         if(vod!=null){String[][] fields={{"title","vod_name"},{"cover","vod_pic"},{"desc","vod_content"},{"year","vod_year"},{"area","vod_area"},{"remarks","vod_remarks"}};for(String[] f:fields)info.put(f[0],vod.optString(f[1]));}
         return new JSONObject().put("episodes",eps).put("videoInfo",info);
-    }
-    synchronized JSONObject favorites(String route,JSONObject body,String method)throws Exception{
-        JSONArray all=new JSONArray(prefs.getString("favorites","[]"));
-        if(method.equals("GET"))return new JSONObject().put("items",all);
-        if(method.equals("POST")){
-            JSONObject source=body.getJSONObject("source"),item=body.getJSONObject("item");String id=key(source.getString("url")+":"+item.getString("vodId"));
-            for(int i=0;i<all.length();i++)if(all.getJSONObject(i).getString("id").equals(id))return new JSONObject().put("item",all.getJSONObject(i));
-            JSONObject entry=new JSONObject().put("id",id).put("source",source).put("item",item);all.put(entry);
-            if(!prefs.edit().putString("favorites",all.toString()).commit())throw new IOException("收藏保存失败");return new JSONObject().put("item",entry);
-        }
-        String id=route.substring(route.lastIndexOf('/')+1);JSONArray next=new JSONArray();for(int i=0;i<all.length();i++)if(!all.getJSONObject(i).getString("id").equals(id))next.put(all.getJSONObject(i));
-        if(!prefs.edit().putString("favorites",next.toString()).commit())throw new IOException("收藏删除失败");return new JSONObject().put("success",true);
     }
 }

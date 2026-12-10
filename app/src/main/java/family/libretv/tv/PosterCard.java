@@ -17,12 +17,13 @@ final class PosterCard extends LinearLayout {
         setFocusable(true); setFocusableInTouchMode(true); setClickable(true);
         setDescendantFocusability(FOCUS_BLOCK_DESCENDANTS);
         setBackgroundResource(R.drawable.poster_card);
+        PiankeUi.roundOutline(this, 12);
         image = new ImageView(context); image.setScaleType(ImageView.ScaleType.CENTER_CROP);
-        image.setBackgroundColor(Color.rgb(29, 42, 58));
+        image.setBackgroundColor(Color.rgb(46, 78, 108));
         addView(image, new LayoutParams(-1, posterHeight));
         title = text(18, Color.WHITE); title.setMaxLines(1); title.setEllipsize(TextUtils.TruncateAt.END);
-        source = text(14, Color.rgb(107, 226, 195)); source.setMaxLines(1); source.setEllipsize(TextUtils.TruncateAt.END);
-        metadata = text(13, Color.rgb(155, 173, 192)); metadata.setMaxLines(1); metadata.setEllipsize(TextUtils.TruncateAt.END);
+        source = text(14, Color.rgb(143, 240, 214)); source.setMaxLines(1); source.setEllipsize(TextUtils.TruncateAt.END);
+        metadata = text(13, Color.rgb(211, 229, 243)); metadata.setMaxLines(1); metadata.setEllipsize(TextUtils.TruncateAt.END);
         setOnFocusChangeListener((v, focused) -> {
             animate().scaleX(focused ? 1.025f : 1f).scaleY(focused ? 1.025f : 1f).setDuration(120).start();
             setTranslationZ(focused ? dp(8) : 0);

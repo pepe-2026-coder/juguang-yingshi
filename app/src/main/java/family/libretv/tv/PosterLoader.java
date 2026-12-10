@@ -10,7 +10,7 @@ import java.io.*;
 import java.net.HttpURLConnection;
 import java.util.concurrent.*;
 
-/** Small, bounded cover loader. Images use the authenticated NAS proxy, never third-party cookies. */
+/** Small, bounded cover loader. */
 final class PosterLoader {
     private final Handler main = new Handler(Looper.getMainLooper());
     private final ThreadPoolExecutor workers = new ThreadPoolExecutor(2, 2, 0, TimeUnit.SECONDS,
@@ -19,17 +19,15 @@ final class PosterLoader {
         @Override protected int sizeOf(String key, Bitmap value) { return value.getAllocationByteCount(); }
     };
     private boolean closed;
-    void load(ImageView view, NasClient client, String url) { load(view,client,url,R.drawable.poster_placeholder); }
-    void loadPublic(ImageView view,String url,int placeholder) { load(view,null,url,placeholder); }
-    private void load(ImageView view,NasClient client,String url,int placeholder) {
-        String key = (client==null?"public":client.origin) + "|" + url;
+    void load(ImageView view, String url) {
+        String key = url;
         view.setTag(key);
-        view.setImageResource(placeholder);
+        view.setImageResource(R.drawable.poster_placeholder);
         if (url.isEmpty() || closed) return;
         Bitmap saved = cache.get(key);
         if (saved != null) { view.setImageBitmap(saved); return; }
         workers.execute(() -> {
-            Bitmap bitmap = fetch(client, url);
+            Bitmap bitmap = fetch(url);
             main.post(() -> {
                 if (closed || bitmap == null) return;
                 cache.put(key, bitmap);
@@ -37,12 +35,12 @@ final class PosterLoader {
             });
         });
     }
-    private Bitmap fetch(NasClient client, String url) {
+    private Bitmap fetch(String url) {
         HttpURLConnection connection = null;
         try {
-            connection = client==null?LocalRepository.open(LocalRepository.validate(url)):client.open(client.proxy(url));
+            connection = LocalRepository.open(LocalRepository.validate(url));
             String host=java.net.URI.create(url).getHost();
-            if((client==null||client.local!=null) && host!=null && (host.equals("doubanio.com") || host.endsWith(".doubanio.com")))
+            if(host!=null && (host.equals("doubanio.com") || host.endsWith(".doubanio.com")))
                 connection.setRequestProperty("Referer","https://movie.douban.com/");
             connection.setReadTimeout(12000);
             if (connection.getResponseCode() != 200) return null;

@@ -1,0 +1,8 @@
+<layer-list xmlns:android="http://schemas.android.com/apk/res/android">
+    <item>
+        <shape android:shape="rectangle">
+            <gradient android:type="linear" android:angle="270" android:startColor="#14466E" android:endColor="#061726"/>
+        </shape>
+    </item>
+    <item android:gravity="center" android:width="128dp" android:height="128dp" android:drawable="@drawable/juguang_mark"/>
+</layer-list>
